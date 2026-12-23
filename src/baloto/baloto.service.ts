@@ -207,44 +207,43 @@ export class BalotoService {
   }
 
   async generatePossibleMilotoNumbers (): Promise<number[]> {
-    // Historial de resultados de la lotería (ordenados por fecha DESC para recencia)
+    // Historial de resultados de la lotería
     const miLotoResults = await this.findAllMilotoResults()
+
+    const pickRandom = (source: number[], count: number): number[] => {
+      const temp = [...source]
+      const picked: number[] = []
+      while (picked.length < count && temp.length > 0) {
+        const idx = Math.floor(Math.random() * temp.length)
+        picked.push(temp[idx])
+        temp.splice(idx, 1)
+      }
+      return picked
+    }
 
     // Fallback si no hay datos en DB
     if (miLotoResults.length === 0) {
       const all = Array.from({ length: 43 }, (_, i) => i + 1)
-      const fallback: number[] = []
-      for (let i = 0; i < 5; i++) {
-        const idx = Math.floor(Math.random() * all.length)
-        fallback.push(all[idx])
-        all.splice(idx, 1)
-      }
-      return fallback.sort((a, b) => a - b)
+      return pickRandom(all, 5).sort((a, b) => a - b)
     }
 
-    // Mejora 4: Sesgo de recencia — últimos 30 sorteos tienen peso 2x
-    const RECENT_WINDOW = 30
+    // Frecuencia cruda de cada número en el historial
     const numberFrequencies: Array<{ number: number, frequency: number }> = []
 
-    miLotoResults.forEach((result, index) => {
-      const weight = index < RECENT_WINDOW ? 2 : 1
+    miLotoResults.forEach((result) => {
       result.miLotoResult.forEach((numero) => {
         const existing = numberFrequencies.find((o) => o.number === numero)
         if (existing !== undefined) {
-          existing.frequency += weight
+          existing.frequency++
         } else {
-          numberFrequencies.push({ number: numero, frequency: weight })
+          numberFrequencies.push({ number: numero, frequency: 1 })
         }
       })
     })
 
-    // Mejora 1: Umbral de frecuencia dinámico — percentil 60 de las frecuencias
-    const sortedFreqs = numberFrequencies.map((o) => o.frequency).sort((a, b) => a - b)
-    const p60Index = Math.floor(sortedFreqs.length * 0.6)
-    const threshold = sortedFreqs[p60Index]
-
-    let possibleNumbers: number[] = numberFrequencies
-      .filter((obj) => obj.frequency >= threshold)
+    // Pool amplio: números con frecuencia >= 9
+    const possibleNumbers: number[] = numberFrequencies
+      .filter((obj) => obj.frequency >= 9)
       .map((obj) => obj.number)
 
     // Garantizar un pool mínimo de 15 números
@@ -258,70 +257,28 @@ export class BalotoService {
       }
     }
 
-    // Mejora 2: Calcular rango de suma estadístico desde los datos históricos reales
+    // Sumas de sorteos ganadores calculadas desde la DB
     const pastWinningSums = miLotoResults.map((r) =>
       r.miLotoResult.reduce((acc, n) => acc + n, 0)
     )
-    const mean = pastWinningSums.reduce((a, b) => a + b, 0) / pastWinningSums.length
-    const std = Math.sqrt(
-      pastWinningSums.reduce((a, b) => a + (b - mean) ** 2, 0) / pastWinningSums.length
-    )
-    const minSum = Math.round(mean - std)
-    const maxSum = Math.round(mean + std)
 
-    // Mejora 5: Distribución por rangos (bajo: 1-14, medio: 15-28, alto: 29-43)
-    const lowRange = possibleNumbers.filter((n) => n <= 14)
-    const midRange = possibleNumbers.filter((n) => n >= 15 && n <= 28)
-    const highRange = possibleNumbers.filter((n) => n >= 29)
-
-    // Mejora 3: Límite de iteraciones con fallback
     const MAX_ATTEMPTS = 10000
     let attempts = 0
+    let found = false
     let newNumbers: number[] = []
-    let sum = 0
 
+    // Elegir una suma objetivo al azar y buscar una combinación que la cumpla
     do {
-      newNumbers = []
-      const tempLow = [...lowRange]
-      const tempMid = [...midRange]
-      const tempHigh = [...highRange]
-      const tempAll = [...possibleNumbers]
-
-      const pickFrom = (source: number[]): number | null => {
-        if (source.length === 0) return null
-        const idx = Math.floor(Math.random() * source.length)
-        const num = source[idx]
-        source.splice(idx, 1)
-        const allIdx = tempAll.indexOf(num)
-        if (allIdx >= 0) tempAll.splice(allIdx, 1)
-        return num
-      }
-
-      // Seleccionar al menos 1 número de cada rango disponible
-      const fromLow = pickFrom(tempLow)
-      const fromMid = pickFrom(tempMid)
-      const fromHigh = pickFrom(tempHigh)
-      if (fromLow !== null) newNumbers.push(fromLow)
-      if (fromMid !== null) newNumbers.push(fromMid)
-      if (fromHigh !== null) newNumbers.push(fromHigh)
-
-      // Completar los 5 números restantes del pool general
-      while (newNumbers.length < 5 && tempAll.length > 0) {
-        const idx = Math.floor(Math.random() * tempAll.length)
-        newNumbers.push(tempAll[idx])
-        tempAll.splice(idx, 1)
-      }
-
-      sum = newNumbers.reduce((acc, n) => acc + n, 0)
+      const targetSum = pastWinningSums[Math.floor(Math.random() * pastWinningSums.length)]
+      newNumbers = pickRandom(possibleNumbers, 5)
+      const sum = newNumbers.reduce((acc, n) => acc + n, 0)
+      found = sum === targetSum
       attempts++
-    } while ((sum < minSum || sum > maxSum) && attempts < MAX_ATTEMPTS)
+    } while (!found && attempts < MAX_ATTEMPTS)
 
-    // Fallback: si no se encontró combinación válida, retornar los 5 más frecuentes
-    if (attempts >= MAX_ATTEMPTS) {
-      newNumbers = [...numberFrequencies]
-        .sort((a, b) => b.frequency - a.frequency)
-        .slice(0, 5)
-        .map((o) => o.number)
+    // Fallback: combinación aleatoria del pool
+    if (!found) {
+      newNumbers = pickRandom(possibleNumbers, 5)
     }
 
     return newNumbers.sort((a, b) => a - b)
